@@ -44,27 +44,49 @@ with st.sidebar:
     
     st.markdown("---")
     st.subheader("🏆 Today's Market Leaderboard")
+    watchlist_tickers = [t for t in TICKERS.keys() if t != "OTHER"]
     if st.button("Scan Top Stocks"):
         with st.spinner("Scanning Market..."):
-            leaderboard = scanner.get_market_leaderboard(list(TICKERS.keys())[:-1]) # exclude 'OTHER'
-            if not leaderboard.empty:
-                st.dataframe(
-                    leaderboard.style.format({
-                        "Last Price": "{:.2f}", 
-                        "% Change (Today)": "{:+.2f}%", 
-                        "Volume": "{:,.0f}"
-                    }).map(lambda x: 'color: green' if x > 0 else 'color: red', subset=['% Change (Today)']),
-                    use_container_width=True
-                )
-                
+            st.session_state["leaderboard"] = scanner.get_market_leaderboard(watchlist_tickers)
+
+    leaderboard = st.session_state.get("leaderboard")
+    if leaderboard is not None and not leaderboard.empty:
+        st.dataframe(
+            leaderboard.style.format({
+                "Last Price": "{:.2f}", 
+                "% Change (Today)": "{:+.2f}%", 
+                "Volume": "{:,.0f}"
+            }).map(lambda x: 'color: green' if x > 0 else 'color: red', subset=['% Change (Today)']),
+            use_container_width=True
+        )
+        if st.button("📲 Send Leaderboard to Telegram"):
+            ok, status_msg = alerts.send_leaderboard_alert(leaderboard)
+            if ok:
+                st.success(status_msg)
+            else:
+                st.error(status_msg)
+
     st.markdown("---")
     st.subheader("🔔 Telegram Alerts")
+    auto_send_signal = st.checkbox("Auto-send Signal after Predict", value=True)
+    auto_send_trades = st.checkbox("Send Paper Trade Alerts", value=True)
+
+    if st.button("📲 Send Daily Signals"):
+        with st.spinner("Generating & sending daily trading signals..."):
+            ok, status_msg = alerts.send_daily_signals_scan(watchlist_tickers)
+            if ok:
+                st.success("Daily trading signals sent to Telegram!")
+            else:
+                st.error(status_msg)
+
     if st.button("Send Test Alert"):
-        success = alerts.send_telegram_alert(f"🤖 *AI Stock Predictor*\nTest alert successful! Ready to send daily trading signals.")
-        if success:
-            st.success("Alert sent to Telegram!")
+        ok, status_msg = alerts.send_telegram_alert_with_status(
+            "🤖 <b>AI Stock Predictor</b>\nTest alert successful! Ready to send daily trading signals."
+        )
+        if ok:
+            st.success(status_msg)
         else:
-            st.error("Missing Bot Token! Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to secrets.toml")
+            st.error(status_msg)
 
 if run_btn:
     if not ticker.strip():
@@ -101,7 +123,28 @@ if run_btn:
             
             vix = data.get_vix()
             funds = data.get_fundamentals(ticker)
-            
+            hype = nlp.get_wikipedia_hype(ticker)
+            news_items = nlp.get_recent_news_sentiment(ticker)
+            avg_score, sentiment_label = nlp.aggregate_sentiment(news_items)
+            current_price = float(prices["Close"].iloc[-1])
+            recommendation = trading.get_ai_recommendation(
+                future, current_price, hype.get("trend", "STABLE"), avg_score
+            )
+
+            telegram_auto_status = None
+            if auto_send_signal:
+                telegram_auto_status = alerts.send_signal_alert(
+                    ticker=ticker,
+                    current_price=current_price,
+                    future_df=future,
+                    best_model=best_ml,
+                    recommendation=recommendation,
+                    sentiment_score=avg_score,
+                    sentiment_label=sentiment_label,
+                    hype_trend=hype.get("trend", "UNKNOWN"),
+                    vix=vix,
+                )
+
             # Save results to session state so it doesn't reload on every click
             st.session_state["pipeline_results"] = {
                 "ticker": ticker,
@@ -115,7 +158,13 @@ if run_btn:
                 "test_start": test_start,
                 "raw_data": raw,
                 "vix": vix,
-                "funds": funds
+                "funds": funds,
+                "hype": hype,
+                "news_items": news_items,
+                "avg_score": avg_score,
+                "sentiment_label": sentiment_label,
+                "recommendation": recommendation,
+                "telegram_auto_status": telegram_auto_status,
             }
 
 if "pipeline_results" in st.session_state:
@@ -132,6 +181,12 @@ if "pipeline_results" in st.session_state:
     raw_data = res["raw_data"]
     vix = res.get("vix", 0.0)
     funds = res.get("funds", {})
+    hype = res.get("hype") or nlp.get_wikipedia_hype(ticker)
+    news_items = res.get("news_items")
+    if news_items is None:
+        news_items = nlp.get_recent_news_sentiment(ticker)
+    avg_score = res.get("avg_score", 0.0)
+    sentiment_label = res.get("sentiment_label", "NEUTRAL")
 
     # Generate interactive Plotly dashboard
     from stock_predictor import visualize_plotly
@@ -141,15 +196,25 @@ if "pipeline_results" in st.session_state:
 
     # Layout Results
     st.success(f"Pipeline complete! Best performing model on test data: **{best_ml}**")
-    
+
+    telegram_auto_status = res.get("telegram_auto_status")
+    if telegram_auto_status is not None:
+        tg_ok, tg_msg = telegram_auto_status
+        if tg_ok:
+            st.info(f"📲 Telegram Signal Sent for **{ticker}**!")
+        else:
+            st.warning(f"📲 Telegram auto-alert skipped/failed: {tg_msg}")
+
+    safe_hype_pdf = hype.get("trend", "UNKNOWN").encode("latin-1", "ignore").decode("latin-1").strip() or "UNKNOWN"
+
     # PDF Report Download
     pdf_bytes = report.generate_pdf_report(
         ticker=ticker,
         current_price=prices["Close"].iloc[-1],
         future_price=future["Predicted_Close"].iloc[-1],
         best_ml=best_ml,
-        hype_trend="UNKNOWN", # Will be updated dynamically if needed, or we just pass a simple string
-        sentiment_score=0.0,
+        hype_trend=safe_hype_pdf,
+        sentiment_score=avg_score,
         vix=vix,
         funds=funds
     )
@@ -183,7 +248,6 @@ if "pipeline_results" in st.session_state:
         st.write("---")
         st.subheader("📰 Real-time NLP Sentiment & Hype")
         
-        hype = nlp.get_wikipedia_hype(ticker)
         if hype["views"] > 0:
             st.markdown(f"**Wikipedia Search Hype (Last 7 Days)**: {hype['views']:,} views")
             if "RISING" in hype["trend"]:
@@ -195,11 +259,8 @@ if "pipeline_results" in st.session_state:
                 
         st.write("---")
         
-        news_items = nlp.get_recent_news_sentiment(ticker)
-        avg_score = 0.0
         if news_items:
-            avg_score, sentiment = nlp.aggregate_sentiment(news_items)
-            st.metric("Market Mood", sentiment, f"{avg_score:+.2f} VADER Score")
+            st.metric("Market Mood", sentiment_label, f"{avg_score:+.2f} VADER Score")
             for item in news_items[:7]:
                 # Streamlit markdown colors
                 color = "green" if item.sentiment_label == "POSITIVE" else "red" if item.sentiment_label == "NEGATIVE" else "gray"
@@ -215,8 +276,10 @@ if "pipeline_results" in st.session_state:
     # PHASE 3: Virtual Trading Bot
     st.header("🤖 AI Virtual Trading Bot (Paper Trading)")
     
-    current_price = prices["Close"].iloc[-1]
-    recommendation = trading.get_ai_recommendation(future, current_price, hype.get("trend", "STABLE"), avg_score)
+    current_price = float(prices["Close"].iloc[-1])
+    recommendation = res.get("recommendation") or trading.get_ai_recommendation(
+        future, current_price, hype.get("trend", "STABLE"), avg_score
+    )
     
     col_bot1, col_bot2 = st.columns([1, 2])
     
@@ -228,6 +291,23 @@ if "pipeline_results" in st.session_state:
             st.error(f"**{recommendation}**")
         else:
             st.warning(f"**{recommendation}**")
+
+        if st.button("📲 Send Signal to Telegram", use_container_width=True):
+            ok, status_msg = alerts.send_signal_alert(
+                ticker=ticker,
+                current_price=current_price,
+                future_df=future,
+                best_model=best_ml,
+                recommendation=recommendation,
+                sentiment_score=avg_score,
+                sentiment_label=sentiment_label,
+                hype_trend=hype.get("trend", "UNKNOWN"),
+                vix=vix,
+            )
+            if ok:
+                st.success(status_msg)
+            else:
+                st.error(status_msg)
             
         st.metric(label=f"Current Price of {ticker}", value=f"{current_price:,.2f}")
         
@@ -238,6 +318,11 @@ if "pipeline_results" in st.session_state:
             success, msg = trading.execute_trade(ticker, "BUY", trade_qty, current_price)
             if success:
                 st.success(msg)
+                if auto_send_trades:
+                    pf_after = trading.get_portfolio()
+                    ok_tg, msg_tg = alerts.send_trade_alert(ticker, "BUY", trade_qty, current_price, pf_after["balance"])
+                    if not ok_tg:
+                        st.warning(f"Telegram trade alert failed: {msg_tg}")
             else:
                 st.error(msg)
                 
@@ -245,6 +330,11 @@ if "pipeline_results" in st.session_state:
             success, msg = trading.execute_trade(ticker, "SELL", trade_qty, current_price)
             if success:
                 st.success(msg)
+                if auto_send_trades:
+                    pf_after = trading.get_portfolio()
+                    ok_tg, msg_tg = alerts.send_trade_alert(ticker, "SELL", trade_qty, current_price, pf_after["balance"])
+                    if not ok_tg:
+                        st.warning(f"Telegram trade alert failed: {msg_tg}")
             else:
                 st.error(msg)
                 

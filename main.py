@@ -29,6 +29,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
     parser.add_argument("--forecast-days", type=int, default=30, help="Business days to forecast")
     parser.add_argument("--refresh", action="store_true", help="Re-download instead of using the cache")
     parser.add_argument("--no-show", action="store_true", help="Don't open the chart window")
+    parser.add_argument("--telegram", action="store_true", help="Send the AI trading signal to Telegram")
     args = parser.parse_args(argv)
 
     if args.forecast_days < 1:
@@ -41,6 +42,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         forecast_days=args.forecast_days,
         refresh=args.refresh,
         show_plot=not args.no_show,
+        send_telegram=args.telegram,
     )
 
 
@@ -53,7 +55,7 @@ def run(cfg: Config) -> None:
         import matplotlib
         matplotlib.use("Agg")  # headless backend; must be set before pyplot is imported
 
-    from stock_predictor import data, evaluation, features, forecast, models, visualize, nlp
+    from stock_predictor import alerts, data, evaluation, features, forecast, models, nlp, trading, visualize
 
     # ---- Phase 1: acquisition & cleaning ----------------------------------- #
     section(f"PHASE 1 - Data acquisition & cleaning  [{cfg.ticker}]")
@@ -125,8 +127,8 @@ def run(cfg: Config) -> None:
     # ---- Phase 5: NLP Sentiment Analysis ----------------------------------- #
     section(f"PHASE 5 - Real-time NLP Sentiment Analysis [{cfg.ticker}]")
     news_items = nlp.get_recent_news_sentiment(cfg.ticker)
+    avg_score, sentiment = nlp.aggregate_sentiment(news_items)
     if news_items:
-        avg_score, sentiment = nlp.aggregate_sentiment(news_items)
         print(f"    analyzed {len(news_items)} recent news headlines")
         print(f"    overall market mood    : {sentiment} ({avg_score:+.2f})")
         print("\n    Latest headlines:")
@@ -162,6 +164,26 @@ def run(cfg: Config) -> None:
     section("Outputs")
     print(f"    chart   : {chart}")
     print(f"    tables  : {OUTPUT_DIR / (cfg.ticker + '_[backtest|forecast|metrics].csv')}")
+
+    if cfg.send_telegram:
+        hype = nlp.get_wikipedia_hype(cfg.ticker)
+        vix = data.get_vix()
+        recommendation = trading.get_ai_recommendation(
+            future, float(last_close), hype.get("trend", "STABLE"), avg_score
+        )
+        ok, tg_msg = alerts.send_signal_alert(
+            ticker=cfg.ticker,
+            current_price=float(last_close),
+            future_df=future,
+            best_model=best_ml,
+            recommendation=recommendation,
+            sentiment_score=avg_score,
+            sentiment_label=sentiment,
+            hype_trend=hype.get("trend", "UNKNOWN"),
+            vix=vix,
+        )
+        print(f"    telegram: {'SENT' if ok else 'FAILED'} ({tg_msg})")
+
     print("\n    Educational project - not financial advice.\n")
 
 

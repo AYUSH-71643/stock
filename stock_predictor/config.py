@@ -20,3 +20,4 @@ class Config:
     refresh: bool = False           # ignore the local CSV cache and re-download
     show_plot: bool = True
     random_state: int = 42
+    send_telegram: bool = False
