@@ -92,80 +92,95 @@ if run_btn:
     if not ticker.strip():
         st.error("⚠️ Please enter a valid Ticker Symbol before running the pipeline.")
     else:
-        cfg = Config(ticker=ticker, forecast_days=forecast_days, show_plot=False)
-    
-        with st.spinner(f"Fetching Data for {ticker}..."):
-            raw = data.fetch_data(ticker, cfg.start, cfg.end, cfg.refresh)
-            prices, clean_report = data.clean_data(raw)
-            
-        with st.spinner("Engineering Technical Features..."):
-            feats = features.add_features(prices)
-            dataset = features.make_supervised(feats)
-            test_start = prices.index[-1] - pd.Timedelta(days=365)
-            train, test = features.split_by_date(dataset, test_start)
-            
-        with st.spinner("Training Machine Learning Models (LR, RF, LSTM)..."):
-            trained, predicted_returns = {}, {}
-            for name, model in models.build_models().items():
-                trained[name] = models.fit(model, train)
-                predicted_returns[name] = models.predict_returns(model, test)
-                
-        with st.spinner("Evaluating & Forecasting..."):
-            names = list(trained)
-            backtest = evaluation.build_backtest_frame(test, predicted_returns)
-            metrics = evaluation.metrics_table(backtest, names)
-            equity = evaluation.strategy_equity(backtest, names)
-            best_ml = metrics.loc[names, "RMSE"].idxmin()
-            
-            final_model = models.fit(models.build_models()[best_ml], dataset)
-            error_std = float((backtest["Actual_Return"] - backtest[f"PredReturn_{best_ml}"]).std())
-            future = forecast.forecast_future(final_model, prices, forecast_days, error_std)
-            
-            vix = data.get_vix()
-            funds = data.get_fundamentals(ticker)
-            hype = nlp.get_wikipedia_hype(ticker)
-            news_items = nlp.get_recent_news_sentiment(ticker)
-            avg_score, sentiment_label = nlp.aggregate_sentiment(news_items)
-            current_price = float(prices["Close"].iloc[-1])
-            recommendation = trading.get_ai_recommendation(
-                future, current_price, hype.get("trend", "STABLE"), avg_score
-            )
+        try:
+            cfg = Config(ticker=ticker, forecast_days=forecast_days, show_plot=False)
 
-            telegram_auto_status = None
-            if auto_send_signal:
-                telegram_auto_status = alerts.send_signal_alert(
-                    ticker=ticker,
-                    current_price=current_price,
-                    future_df=future,
-                    best_model=best_ml,
-                    recommendation=recommendation,
-                    sentiment_score=avg_score,
-                    sentiment_label=sentiment_label,
-                    hype_trend=hype.get("trend", "UNKNOWN"),
-                    vix=vix,
+            with st.spinner(f"Fetching Data for {ticker}..."):
+                raw = data.fetch_data(ticker, cfg.start, cfg.end, cfg.refresh)
+                prices, clean_report = data.clean_data(raw)
+
+            with st.spinner("Engineering Technical Features..."):
+                feats = features.add_features(prices)
+                dataset = features.make_supervised(feats)
+                if len(dataset) < 300:
+                    raise ValueError(
+                        f"Only {len(dataset)} usable rows for {ticker} after 200-day warm-up. Try an older/more liquid ticker."
+                    )
+                test_start = prices.index[-1] - pd.Timedelta(days=365)
+                train, test = features.split_by_date(dataset, test_start)
+                if len(train) < 250 or len(test) < 20:
+                    raise ValueError(
+                        f"Not enough history for {ticker} ({len(train)} train / {len(test)} test rows)."
+                    )
+
+            with st.spinner("Training Machine Learning Models (LR, RF, LSTM)..."):
+                trained, predicted_returns = {}, {}
+                for name, model in models.build_models().items():
+                    trained[name] = models.fit(model, train)
+                    predicted_returns[name] = models.predict_returns(model, test)
+
+            with st.spinner("Evaluating & Forecasting..."):
+                names = list(trained)
+                backtest = evaluation.build_backtest_frame(test, predicted_returns)
+                metrics = evaluation.metrics_table(backtest, names)
+                equity = evaluation.strategy_equity(backtest, names)
+                best_ml = metrics.loc[names, "RMSE"].idxmin()
+
+                final_model = models.fit(models.build_models()[best_ml], dataset)
+                error_std = float((backtest["Actual_Return"] - backtest[f"PredReturn_{best_ml}"]).std())
+                future = forecast.forecast_future(final_model, prices, forecast_days, error_std)
+
+                vix = data.get_vix()
+                funds = data.get_fundamentals(ticker)
+                hype = nlp.get_wikipedia_hype(ticker)
+                news_items = nlp.get_recent_news_sentiment(ticker)
+                avg_score, sentiment_label = nlp.aggregate_sentiment(news_items)
+                current_price = float(prices["Close"].iloc[-1])
+                recommendation = trading.get_ai_recommendation(
+                    future, current_price, hype.get("trend", "STABLE"), avg_score
                 )
 
-            # Save results to session state so it doesn't reload on every click
-            st.session_state["pipeline_results"] = {
-                "ticker": ticker,
-                "prices": prices,
-                "feats": feats,
-                "backtest": backtest,
-                "metrics": metrics,
-                "equity": equity,
-                "future": future,
-                "best_ml": best_ml,
-                "test_start": test_start,
-                "raw_data": raw,
-                "vix": vix,
-                "funds": funds,
-                "hype": hype,
-                "news_items": news_items,
-                "avg_score": avg_score,
-                "sentiment_label": sentiment_label,
-                "recommendation": recommendation,
-                "telegram_auto_status": telegram_auto_status,
-            }
+                telegram_auto_status = None
+                if auto_send_signal:
+                    telegram_auto_status = alerts.send_signal_alert(
+                        ticker=ticker,
+                        current_price=current_price,
+                        future_df=future,
+                        best_model=best_ml,
+                        recommendation=recommendation,
+                        sentiment_score=avg_score,
+                        sentiment_label=sentiment_label,
+                        hype_trend=hype.get("trend", "UNKNOWN"),
+                        vix=vix,
+                    )
+
+                # Cache active ticker price for accurate multi-stock portfolio valuation
+                live_prices = st.session_state.setdefault("live_prices", {})
+                live_prices[ticker] = current_price
+
+                # Save results to session state so it doesn't reload on every click
+                st.session_state["pipeline_results"] = {
+                    "ticker": ticker,
+                    "prices": prices,
+                    "feats": feats,
+                    "backtest": backtest,
+                    "metrics": metrics,
+                    "equity": equity,
+                    "future": future,
+                    "best_ml": best_ml,
+                    "test_start": test_start,
+                    "raw_data": raw,
+                    "vix": vix,
+                    "funds": funds,
+                    "hype": hype,
+                    "news_items": news_items,
+                    "avg_score": avg_score,
+                    "sentiment_label": sentiment_label,
+                    "recommendation": recommendation,
+                    "telegram_auto_status": telegram_auto_status,
+                }
+        except Exception as exc:
+            st.error(f"⚠️ Could not run prediction for '{ticker}': {exc}")
 
 if "pipeline_results" in st.session_state:
     res = st.session_state["pipeline_results"]
@@ -216,7 +231,8 @@ if "pipeline_results" in st.session_state:
         hype_trend=safe_hype_pdf,
         sentiment_score=avg_score,
         vix=vix,
-        funds=funds
+        funds=funds,
+        forecast_days=len(future),
     )
     
     st.download_button(
@@ -344,9 +360,17 @@ if "pipeline_results" in st.session_state:
         st.metric("Available Balance", f"{pf['balance']:,.2f}")
         
         if pf["positions"]:
-            import pandas as pd
             pos_df = pd.DataFrame.from_dict(pf["positions"], orient="index")
-            pos_df["Current Price"] = current_price # (Simplified: only shows current price for active ticker)
+            live_prices = st.session_state.setdefault("live_prices", {})
+            live_prices[ticker] = current_price
+            resolved_prices = []
+            for sym, row_pos in pos_df.iterrows():
+                if sym not in live_prices:
+                    fetched = data.get_latest_price(sym)
+                    if fetched is not None:
+                        live_prices[sym] = fetched
+                resolved_prices.append(live_prices.get(sym, float(row_pos["avg_price"])))
+            pos_df["Current Price"] = resolved_prices
             pos_df["Profit/Loss"] = (pos_df["Current Price"] - pos_df["avg_price"]) * pos_df["shares"]
             st.dataframe(pos_df.style.format("{:.2f}").map(lambda x: 'color: green' if x > 0 else 'color: red', subset=['Profit/Loss']), use_container_width=True)
         else:

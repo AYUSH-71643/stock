@@ -1,10 +1,10 @@
-import os
 from fpdf import FPDF
-from datetime import datetime
+
+from .config import now_ist
 
 def generate_pdf_report(ticker: str, current_price: float, future_price: float, 
                         best_ml: str, hype_trend: str, sentiment_score: float, 
-                        vix: float, funds: dict) -> bytes:
+                        vix: float, funds: dict, forecast_days: int = 30) -> bytes:
     """Generate a simple PDF report using FPDF and return bytes."""
     pdf = FPDF()
     pdf.add_page()
@@ -14,7 +14,7 @@ def generate_pdf_report(ticker: str, current_price: float, future_price: float,
     pdf.set_font("Helvetica", 'B', 16)
     pdf.cell(200, 10, f"AI Stock Predictor Report: {ticker}", ln=1, align='C')
     pdf.set_font("Helvetica", size=10)
-    pdf.cell(200, 10, f"Generated on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", ln=1, align='C')
+    pdf.cell(200, 10, f"Generated on {now_ist().strftime('%Y-%m-%d %H:%M:%S IST')}", ln=1, align='C')
     pdf.ln(10)
     
     # Section 1: Fundamentals & Market
@@ -39,7 +39,7 @@ def generate_pdf_report(ticker: str, current_price: float, future_price: float,
     pdf.cell(200, 10, f"Best Performing Model: {best_ml}", ln=1)
     
     percent_change = ((future_price - current_price) / current_price) * 100
-    pdf.cell(200, 10, f"Predicted Future Price (30 Days): {future_price:,.2f}", ln=1)
+    pdf.cell(200, 10, f"Predicted Future Price ({forecast_days} Days): {future_price:,.2f}", ln=1)
     pdf.cell(200, 10, f"Expected Return: {percent_change:+.2f}%", ln=1)
     pdf.ln(10)
     

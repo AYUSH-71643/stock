@@ -1,7 +1,7 @@
 import json
-import os
 from pathlib import Path
-from datetime import datetime
+
+from .config import now_ist
 
 PORTFOLIO_FILE = Path("data/portfolio.json")
 
@@ -67,7 +67,7 @@ def execute_trade(ticker: str, action: str, shares: float, price: float) -> tupl
         
     # Log history
     pf["history"].append({
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S IST"),
         "ticker": ticker,
         "action": action,
         "shares": shares,

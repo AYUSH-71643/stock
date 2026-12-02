@@ -178,6 +178,20 @@ def get_fundamentals(ticker: str) -> dict:
     except Exception:
         return {}
         
+def get_latest_price(ticker: str) -> float | None:
+    """Fetch the latest non-NaN closing price for a ticker."""
+    import yfinance as yf
+    try:
+        hist = yf.Ticker(ticker).history(period="5d")
+        if hist is not None and not hist.empty and "Close" in hist:
+            close = hist["Close"].dropna()
+            if not close.empty:
+                return float(close.iloc[-1])
+    except Exception:
+        pass
+    return None
+
+
 def get_vix() -> float:
     """Fetch current India VIX (or US VIX) to measure Market Fear."""
     import yfinance as yf

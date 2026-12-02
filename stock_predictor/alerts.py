@@ -5,22 +5,18 @@ from __future__ import annotations
 import html
 import math
 import os
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
 
+from .config import now_ist
+
 
 def _now_ist_str() -> str:
     """Return current timestamp formatted in IST (UTC+05:30) regardless of server timezone."""
-    try:
-        now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    except Exception:
-        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-    return now.strftime("%Y-%m-%d %H:%M IST")
+    return now_ist().strftime("%Y-%m-%d %H:%M IST")
 
 
 def _get_telegram_credentials() -> tuple[str | None, str | None]:
