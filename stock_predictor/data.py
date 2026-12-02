@@ -181,10 +181,16 @@ def get_fundamentals(ticker: str) -> dict:
 def get_vix() -> float:
     """Fetch current India VIX (or US VIX) to measure Market Fear."""
     import yfinance as yf
-    try:
-        vix = yf.download("^INDIAVIX", period="1d", progress=False)
-        if vix.empty:
-            vix = yf.download("^VIX", period="1d", progress=False) # Fallback to US
-        return float(vix["Close"].iloc[-1])
-    except Exception:
-        return 0.0
+    for symbol in ("^INDIAVIX", "^VIX"):
+        try:
+            vix = yf.download(symbol, period="5d", progress=False, threads=False)
+            if vix is None or vix.empty:
+                continue
+            if isinstance(vix.columns, pd.MultiIndex):
+                vix.columns = vix.columns.get_level_values(0)
+            close = vix["Close"].dropna()
+            if not close.empty:
+                return float(close.iloc[-1])
+        except Exception:
+            continue
+    return 0.0

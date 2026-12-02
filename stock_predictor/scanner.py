@@ -8,16 +8,18 @@ def get_market_leaderboard(tickers: list[str]) -> pd.DataFrame:
         try:
             t = yf.Ticker(ticker)
             hist = t.history(period="5d")
-            if len(hist) >= 2:
-                prev_close = hist['Close'].iloc[-2]
-                curr_close = hist['Close'].iloc[-1]
-                pct_change = ((curr_close - prev_close) / prev_close) * 100
-                data.append({
-                    "Ticker": ticker,
-                    "Last Price": curr_close,
-                    "% Change (Today)": pct_change,
-                    "Volume": hist['Volume'].iloc[-1]
-                })
+            if hist is not None and not hist.empty and "Close" in hist:
+                valid = hist.dropna(subset=["Close"])
+                if len(valid) >= 2:
+                    prev_close = float(valid['Close'].iloc[-2])
+                    curr_close = float(valid['Close'].iloc[-1])
+                    pct_change = ((curr_close - prev_close) / prev_close) * 100 if prev_close else 0.0
+                    data.append({
+                        "Ticker": ticker,
+                        "Last Price": curr_close,
+                        "% Change (Today)": pct_change,
+                        "Volume": float(valid['Volume'].iloc[-1]) if "Volume" in valid else 0.0
+                    })
         except Exception:
             pass
             

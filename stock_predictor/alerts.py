@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import html
+import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+
+
+def _now_ist_str() -> str:
+    """Return current timestamp formatted in IST (UTC+05:30) regardless of server timezone."""
+    try:
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    return now.strftime("%Y-%m-%d %H:%M IST")
 
 
 def _get_telegram_credentials() -> tuple[str | None, str | None]:
@@ -145,7 +156,7 @@ def format_signal_message(
         signal_badge = "🟡 HOLD SIGNAL"
 
     vix_status = "Fear (High Volatility)" if vix > 20 else "Greed (Stable)"
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    timestamp = _now_ist_str()
 
     lines = [
         f"🤖 <b>AI Stock Predictor — {safe_ticker}</b>",
@@ -195,7 +206,7 @@ def send_signal_alert(
 def format_leaderboard_message(leaderboard_df: pd.DataFrame, title: str = "Daily Market Leaderboard") -> str:
     """Format market leaderboard scan results into an HTML Telegram message."""
     safe_title = html.escape(title)
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    timestamp = _now_ist_str()
     if leaderboard_df is None or leaderboard_df.empty:
         return f"🏆 <b>{safe_title}</b>\nNo market data available right now."
 
@@ -224,7 +235,7 @@ def format_trade_message(
     safe_action = html.escape(action.upper())
     icon = "🟢" if safe_action == "BUY" else "🔴"
     total = shares * price
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    timestamp = _now_ist_str()
     return "\n".join(
         [
             f"{icon} <b>Paper Trade Executed: {safe_action} {safe_ticker}</b>",
@@ -257,15 +268,21 @@ def send_daily_signals_scan(tickers: Iterable[str]) -> tuple[bool, str]:
             continue
         try:
             hist = yf.Ticker(ticker).history(period="6mo")
-            if hist is None or len(hist) < 20:
+            if hist is None or hist.empty or "Close" not in hist:
                 continue
-            close = hist["Close"]
+            close = hist["Close"].dropna()
+            if len(close) < 20:
+                continue
             last_price = float(close.iloc[-1])
             prev_price = float(close.iloc[-2])
-            day_pct = ((last_price - prev_price) / prev_price) * 100 if prev_price else 0.0
+            if math.isnan(last_price) or math.isnan(prev_price) or prev_price == 0:
+                continue
+            day_pct = ((last_price - prev_price) / prev_price) * 100
             sma20 = float(close.rolling(20).mean().iloc[-1])
             sma50 = float(close.rolling(50).mean().iloc[-1]) if len(close) >= 50 else sma20
-            rsi_val = float(compute_rsi(close, 14).iloc[-1])
+            rsi_val = float(compute_rsi(close, 14).dropna().iloc[-1])
+            if math.isnan(rsi_val):
+                rsi_val = 50.0
 
             if rsi_val < 35 and last_price > sma20:
                 signal = "🟢 BUY (Oversold bounce)"
@@ -292,7 +309,7 @@ def send_daily_signals_scan(tickers: Iterable[str]) -> tuple[bool, str]:
         return False, "Could not fetch market data to generate daily signals."
 
     rows.sort(key=lambda r: r["day_pct"], reverse=True)
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    timestamp = _now_ist_str()
     lines = [
         "📊 <b>AI Stock Predictor — Daily Trading Signals</b>",
         f"🕒 <i>{timestamp}</i>",
