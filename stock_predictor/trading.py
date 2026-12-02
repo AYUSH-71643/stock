@@ -29,7 +29,22 @@ def _save_portfolio(data: dict):
 def get_portfolio() -> dict:
     return _load_portfolio()
 
-def execute_trade(ticker: str, action: str, shares: float, price: float) -> tuple[bool, str]:
+
+def reset_portfolio(starting_balance: float = 100000.0) -> dict:
+    """Reset the virtual portfolio back to clean starting cash."""
+    PORTFOLIO_FILE.parent.mkdir(exist_ok=True)
+    fresh = {
+        "balance": float(starting_balance),
+        "positions": {},
+        "history": [],
+    }
+    _save_portfolio(fresh)
+    return fresh
+
+
+def execute_trade(
+    ticker: str, action: str, shares: float, price: float, note: str = ""
+) -> tuple[bool, str]:
     """Execute a virtual paper trade."""
     pf = _load_portfolio()
     cost = shares * price
@@ -66,17 +81,71 @@ def execute_trade(ticker: str, action: str, shares: float, price: float) -> tupl
         return False, "Invalid action."
         
     # Log history
-    pf["history"].append({
+    entry = {
         "timestamp": now_ist().strftime("%Y-%m-%d %H:%M:%S IST"),
         "ticker": ticker,
         "action": action,
         "shares": shares,
         "price": price,
         "total_value": cost
-    })
+    }
+    if note:
+        entry["note"] = note
+    pf["history"].append(entry)
     
     _save_portfolio(pf)
     return True, f"Successfully {action} {shares} shares of {ticker} at {price:.2f}"
+
+
+def simulate_forward_position(
+    shares: float,
+    avg_price: float,
+    future_df,
+    days_ahead: int,
+    scenario: str = "Expected (AI Forecast)",
+) -> dict:
+    """Fast-forward a held position N business days ahead using the forecast curve."""
+    if future_df is None or future_df.empty or days_ahead < 1:
+        cost = shares * avg_price
+        return {
+            "days_ahead": 0,
+            "target_date": "Today",
+            "projected_price": avg_price,
+            "position_value": cost,
+            "cost_basis": cost,
+            "pnl": 0.0,
+            "pnl_pct": 0.0,
+        }
+
+    idx = min(int(days_ahead), len(future_df)) - 1
+    if "Bullish" in scenario and "Upper_95" in future_df:
+        col = "Upper_95"
+    elif "Bearish" in scenario and "Lower_95" in future_df:
+        col = "Lower_95"
+    else:
+        col = "Predicted_Close"
+
+    projected_price = float(future_df[col].iloc[idx])
+    target_idx = future_df.index[idx]
+    target_date = (
+        target_idx.strftime("%Y-%m-%d")
+        if hasattr(target_idx, "strftime")
+        else str(target_idx)
+    )
+    cost_basis = shares * avg_price
+    position_value = shares * projected_price
+    pnl = position_value - cost_basis
+    pnl_pct = (pnl / cost_basis) * 100 if cost_basis else 0.0
+
+    return {
+        "days_ahead": idx + 1,
+        "target_date": target_date,
+        "projected_price": projected_price,
+        "position_value": position_value,
+        "cost_basis": cost_basis,
+        "pnl": pnl,
+        "pnl_pct": pnl_pct,
+    }
 
 def get_ai_recommendation(forecast_df, current_price, hype_trend="STABLE", news_score=0.0) -> str:
     """Analyze forecast and sentiment to recommend BUY, SELL, or HOLD."""

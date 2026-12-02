@@ -22,7 +22,8 @@ class NewsItem:
     sentiment_label: str
 
 def get_recent_news_sentiment(ticker: str) -> list[NewsItem]:
-    """Fetch recent news and Reddit hype for a ticker and analyze sentiment."""
+    """Fetch recent news for a ticker and analyze sentiment with VADER."""
+    import urllib.parse
     import urllib.request
     import xml.etree.ElementTree as ET
     from email.utils import parsedate_to_datetime
@@ -34,9 +35,14 @@ def get_recent_news_sentiment(ticker: str) -> list[NewsItem]:
 
     analyzer = SentimentIntensityAnalyzer()
     results = []
-    
+
+    is_indian = ticker.upper().endswith((".NS", ".BO"))
+    query_symbol = ticker.rsplit(".", 1)[0] if is_indian else ticker
+    encoded_query = urllib.parse.quote_plus(f"{query_symbol} stock")
+    locale = "hl=en-IN&gl=IN&ceid=IN:en" if is_indian else "hl=en-US&gl=US&ceid=US:en"
+
     # 1. Google News RSS Fetch
-    url = f"https://news.google.com/rss/search?q={ticker}+stock&hl=en-US&gl=US&ceid=US:en"
+    url = f"https://news.google.com/rss/search?q={encoded_query}&{locale}"
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
         xml_data = urllib.request.urlopen(req, timeout=10).read()
@@ -53,7 +59,15 @@ def get_recent_news_sentiment(ticker: str) -> list[NewsItem]:
             publisher = source_elem.text if source_elem is not None else "News"
             
             pubDate_elem = item.find("pubDate")
-            dt = parsedate_to_datetime(pubDate_elem.text) if (pubDate_elem is not None and pubDate_elem.text) else datetime.now()
+            if pubDate_elem is not None and pubDate_elem.text:
+                try:
+                    dt = parsedate_to_datetime(pubDate_elem.text)
+                    if dt.tzinfo is not None:
+                        dt = dt.replace(tzinfo=None)
+                except Exception:
+                    dt = datetime.now()
+            else:
+                dt = datetime.now()
 
             score = analyzer.polarity_scores(headline)["compound"]
             label = "POSITIVE" if score > 0.15 else "NEGATIVE" if score < -0.15 else "NEUTRAL"
@@ -81,8 +95,10 @@ def get_wikipedia_hype(ticker: str) -> dict:
         "RELIANCE.NS": "Reliance_Industries",
         "TCS.NS": "Tata_Consultancy_Services",
         "TATAMOTORS.NS": "Tata_Motors",
+        "TATASTEEL.NS": "Tata_Steel",
         "HDFCBANK.NS": "HDFC_Bank",
         "ZOMATO.NS": "Zomato",
+        "ETERNAL.NS": "Zomato",
         "INFY.NS": "Infosys"
     }
     

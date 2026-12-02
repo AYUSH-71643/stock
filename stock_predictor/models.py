@@ -68,8 +68,8 @@ class TimeSeriesLSTM(BaseEstimator, RegressorMixin):
         return self.model_.predict(seq_X, verbose=0).flatten()
 
 
-def build_models(random_state: int = 42) -> dict[str, Pipeline]:
-    return {
+def build_models(random_state: int = 42, include_lstm: bool = True) -> dict[str, Pipeline]:
+    models = {
         "Linear Regression": Pipeline(
             [("scaler", MinMaxScaler()), ("model", LinearRegression())]
         ),
@@ -88,13 +88,15 @@ def build_models(random_state: int = 42) -> dict[str, Pipeline]:
                 ),
             ]
         ),
-        "LSTM (Neural Net)": Pipeline(
+    }
+    if include_lstm:
+        models["LSTM (Neural Net)"] = Pipeline(
             [
                 ("scaler", MinMaxScaler()),
                 ("model", TimeSeriesLSTM(lookback=30, epochs=15)),
             ]
-        ),
-    }
+        )
+    return models
 
 
 def fit(model: Pipeline, data: pd.DataFrame) -> Pipeline:

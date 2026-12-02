@@ -24,9 +24,9 @@ with st.sidebar:
         "NVDA": "NVDA (Nvidia)",
         "RELIANCE.NS": "RELIANCE.NS (Reliance Industries)",
         "TCS.NS": "TCS.NS (Tata Consultancy Services)",
-        "TATAMOTORS.NS": "TATAMOTORS.NS (Tata Motors)",
+        "TATASTEEL.NS": "TATASTEEL.NS (Tata Steel)",
         "HDFCBANK.NS": "HDFCBANK.NS (HDFC Bank)",
-        "ZOMATO.NS": "ZOMATO.NS (Zomato)",
+        "ETERNAL.NS": "ETERNAL.NS (Eternal / Zomato)",
         "INFY.NS": "INFY.NS (Infosys)",
         "OTHER": "➕ Other"
     }
@@ -39,6 +39,7 @@ with st.sidebar:
         ticker = selected_option
         
     forecast_days = st.slider("Forecast Days", min_value=5, max_value=60, value=30)
+    include_lstm = st.checkbox("Include LSTM (Deep Learning)", value=True, help="Uncheck for faster demo predictions (LR + Random Forest only)")
     st.markdown("---")
     run_btn = st.button("Predict", type="primary")
     
@@ -113,9 +114,14 @@ if run_btn:
                         f"Not enough history for {ticker} ({len(train)} train / {len(test)} test rows)."
                     )
 
-            with st.spinner("Training Machine Learning Models (LR, RF, LSTM)..."):
+            spinner_msg = (
+                "Training Machine Learning Models (LR, RF, LSTM)..."
+                if include_lstm
+                else "Training Machine Learning Models (LR, RF — Fast Mode)..."
+            )
+            with st.spinner(spinner_msg):
                 trained, predicted_returns = {}, {}
-                for name, model in models.build_models().items():
+                for name, model in models.build_models(include_lstm=include_lstm).items():
                     trained[name] = models.fit(model, train)
                     predicted_returns[name] = models.predict_returns(model, test)
 
@@ -126,7 +132,7 @@ if run_btn:
                 equity = evaluation.strategy_equity(backtest, names)
                 best_ml = metrics.loc[names, "RMSE"].idxmin()
 
-                final_model = models.fit(models.build_models()[best_ml], dataset)
+                final_model = models.fit(models.build_models(include_lstm=include_lstm)[best_ml], dataset)
                 error_std = float((backtest["Actual_Return"] - backtest[f"PredReturn_{best_ml}"]).std())
                 future = forecast.forecast_future(final_model, prices, forecast_days, error_std)
 
@@ -252,9 +258,13 @@ if "pipeline_results" in st.session_state:
     with col2:
         st.subheader("🏢 Company Fundamentals & VIX")
         if funds:
+            pe_val = funds.get("PE", "N/A")
+            eps_val = funds.get("EPS", "N/A")
+            pe_str = f"{pe_val:.2f}" if isinstance(pe_val, (int, float)) else str(pe_val)
+            eps_str = f"{eps_val:.2f}" if isinstance(eps_val, (int, float)) else str(eps_val)
             c1, c2 = st.columns(2)
-            c1.metric("P/E Ratio", funds.get("PE", "N/A"))
-            c2.metric("EPS", funds.get("EPS", "N/A"))
+            c1.metric("P/E Ratio", pe_str)
+            c2.metric("EPS", eps_str)
             st.caption(f"Industry: {funds.get('Industry', 'N/A')}")
             
         vix_color = "red" if vix > 20 else "green" # High VIX = Fear
@@ -278,9 +288,10 @@ if "pipeline_results" in st.session_state:
         if news_items:
             st.metric("Market Mood", sentiment_label, f"{avg_score:+.2f} VADER Score")
             for item in news_items[:7]:
-                # Streamlit markdown colors
+                # Escape '$' so Streamlit Markdown does not render prices as LaTeX math
+                safe_headline = item.headline.replace("$", "\\$")
                 color = "green" if item.sentiment_label == "POSITIVE" else "red" if item.sentiment_label == "NEGATIVE" else "gray"
-                st.markdown(f"- **:{color}[{item.sentiment_label} ({item.sentiment_score:+.2f})]** [{item.timestamp.strftime('%m-%d %H:%M')}] {item.headline}")
+                st.markdown(f"- **:{color}[{item.sentiment_label} ({item.sentiment_score:+.2f})]** [{item.timestamp.strftime('%m-%d %H:%M')}] {safe_headline}")
         else:
             st.info("No recent news found.")
             
@@ -357,7 +368,11 @@ if "pipeline_results" in st.session_state:
     with col_bot2:
         st.subheader("💼 Your Portfolio")
         pf = trading.get_portfolio()
-        st.metric("Available Balance", f"{pf['balance']:,.2f}")
+        b1, b2 = st.columns([2, 1])
+        b1.metric("Available Balance", f"{pf['balance']:,.2f}")
+        if b2.button("🔄 Reset Portfolio", use_container_width=True):
+            trading.reset_portfolio()
+            st.rerun()
         
         if pf["positions"]:
             pos_df = pd.DataFrame.from_dict(pf["positions"], orient="index")
@@ -375,6 +390,54 @@ if "pipeline_results" in st.session_state:
             st.dataframe(pos_df.style.format("{:.2f}").map(lambda x: 'color: green' if x > 0 else 'color: red', subset=['Profit/Loss']), use_container_width=True)
         else:
             st.info("No active positions. Buy some shares!")
+
+        if future is not None and not future.empty:
+            with st.expander("⏩ Fast-Forward Simulator (Viva Demo: Test Future Custom Days)", expanded=True):
+                held = pf["positions"].get(ticker)
+                sim_shares = float(held["shares"]) if held else float(trade_qty)
+                sim_entry = float(held["avg_price"]) if held else float(current_price)
+                status_label = f"Using held position: **{sim_shares:g} shares** of **{ticker}** @ {sim_entry:,.2f}" if held else f"Previewing hypothetical trade: **{sim_shares:g} shares** of **{ticker}** @ {sim_entry:,.2f} (click BUY to hold)"
+                st.caption(status_label)
+
+                max_sim_days = len(future)
+                sim_days = st.slider(
+                    "Fast-Forward Days Ahead",
+                    min_value=1,
+                    max_value=max_sim_days,
+                    value=min(15, max_sim_days),
+                    key="sim_days_slider",
+                )
+                scenario = st.radio(
+                    "Forecast Scenario",
+                    ["Expected (AI Forecast)", "Bullish (Upper 95%)", "Bearish (Lower 95%)"],
+                    horizontal=True,
+                    key="sim_scenario_radio",
+                )
+                sim = trading.simulate_forward_position(sim_shares, sim_entry, future, sim_days, scenario)
+
+                s1, s2, s3 = st.columns(3)
+                s1.metric(
+                    f"Price on +{sim['days_ahead']}d ({sim['target_date']})",
+                    f"{sim['projected_price']:,.2f}",
+                    f"{((sim['projected_price'] - sim_entry) / sim_entry) * 100:+.2f}%" if sim_entry else "0.00%",
+                )
+                s2.metric("Projected Position Value", f"{sim['position_value']:,.2f}")
+                s3.metric("Projected Profit / Loss", f"{sim['pnl']:+,.2f}", f"{sim['pnl_pct']:+.2f}%")
+
+                if held:
+                    if st.button(f"⚡ Close {ticker} at Simulated +{sim['days_ahead']}d Price", use_container_width=True):
+                        ok_sim, msg_sim = trading.execute_trade(
+                            ticker,
+                            "SELL",
+                            sim_shares,
+                            sim["projected_price"],
+                            note=f"Simulated +{sim['days_ahead']}d ({scenario})",
+                        )
+                        if ok_sim:
+                            st.success(f"{msg_sim} (Simulated +{sim['days_ahead']}d)")
+                            st.rerun()
+                        else:
+                            st.error(msg_sim)
             
         if pf["history"]:
             with st.expander("Show Trade History"):
