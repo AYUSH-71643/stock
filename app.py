@@ -120,8 +120,11 @@ if run_btn:
                 else "Training Machine Learning Models (LR, RF — Fast Mode)..."
             )
             with st.spinner(spinner_msg):
+                selected_models = models.build_models()
+                if not include_lstm:
+                    selected_models.pop("LSTM (Neural Net)", None)
                 trained, predicted_returns = {}, {}
-                for name, model in models.build_models(include_lstm=include_lstm).items():
+                for name, model in selected_models.items():
                     trained[name] = models.fit(model, train)
                     predicted_returns[name] = models.predict_returns(model, test)
 
@@ -132,7 +135,7 @@ if run_btn:
                 equity = evaluation.strategy_equity(backtest, names)
                 best_ml = metrics.loc[names, "RMSE"].idxmin()
 
-                final_model = models.fit(models.build_models(include_lstm=include_lstm)[best_ml], dataset)
+                final_model = models.fit(models.build_models()[best_ml], dataset)
                 error_std = float((backtest["Actual_Return"] - backtest[f"PredReturn_{best_ml}"]).std())
                 future = forecast.forecast_future(final_model, prices, forecast_days, error_std)
 
